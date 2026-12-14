@@ -287,60 +287,14 @@ async fn run_one(
     };
     *th.child_pid.lock().await = child.id();
 
-    // stdout 仅排空（-J 模式才有内容），防止管道阻塞
-    let mut stdout = child.stdout.take().expect("stdout piped");
-    tokio::spawn(async move {
-        let mut buf = Vec::new();
-        use tokio::io::AsyncReadExt;
-        let _ = stdout.read_to_end(&mut buf).await;
-    });
+    // yt-dlp 将常规日志与 GUIP 进度行写到 stdout，ERROR 信息写到 stderr，
+    // 两个流都必须解析；返回值仅 stderr 的才有意义（用于错误摘要）
+    let stdout = child.stdout.take().expect("stdout piped");
+    let stdout_reader = tokio::spawn(pump_stream(stdout, th.clone(), tasks.clone(), sink.clone()));
 
-    // stderr 承载全部日志：GUIP 进度行 + [Merger]/[ExtractAudio] 阶段 + 错误末行
     let stderr = child.stderr.take().expect("stderr piped");
-    let th_err = th.clone();
-    let sink_err = sink.clone();
-    let tasks_err = tasks.clone();
-    let err_reader = tokio::spawn(async move {
-        let mut buf = BufReader::new(stderr);
-        let mut line = String::new();
-        let mut last = String::new();
-        loop {
-            line.clear();
-            match buf.read_line(&mut line).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let l = line.trim_end();
-                    if !l.trim().is_empty() {
-                        last = l.to_string();
-                    }
-                    let mut stage_changed = None;
-                    if let Some(p) = parse_progress_line(l) {
-                        let mut t = th_err.task.lock().await;
-                        t.percent = p.percent;
-                        t.speed = p.speed;
-                        t.eta = p.eta;
-                        t.downloaded_bytes = p.downloaded_bytes;
-                        t.total_bytes = p.total_bytes;
-                    } else if let Some(stage) = stage_from_line(l) {
-                        stage_changed = Some(stage);
-                    }
-                    let need_emit = {
-                        let mut t = th_err.task.lock().await;
-                        if let Some(stage) = stage_changed {
-                            t.stage = stage.to_string();
-                        }
-                        stage_changed.is_some()
-                    };
-                    if need_emit {
-                        emit_tasks(&tasks_err, &sink_err).await;
-                    }
-                }
-            }
-        }
-        last
-    });
-    // 进度行也要推送（与阶段不同，进度更新不 emit 会卡住进度条）
-    // ——见下方 reader_progress：stderr 中 GUIP 行更新数值后统一 emit
+    let err_reader = tokio::spawn(pump_stream(stderr, th.clone(), tasks.clone(), sink.clone()));
+
     let th_prog = th.clone();
     let sink_prog = sink.clone();
     let tasks_prog = tasks.clone();
@@ -360,6 +314,7 @@ async fn run_one(
     tokio::select! {
         st = child.wait() => {
             progress_notifier.abort();
+            let _ = stdout_reader.await;
             let last_err = err_reader.await.unwrap_or_default();
             let mut t = th.task.lock().await;
             match st {
@@ -382,6 +337,7 @@ async fn run_one(
                 kill_tree(pid);
             }
             let _ = child.kill().await;
+            let _ = stdout_reader.await;
             let _ = err_reader.await;
             let mut t = th.task.lock().await;
             t.state = TaskState::Cancelled;
@@ -392,10 +348,120 @@ async fn run_one(
     emit_tasks(&tasks, &sink).await;
 }
 
+/// 逐行读取子进程输出流：GUIP 进度行与阶段行更新任务数据，
+/// 阶段变化立即推送事件，进度数值交给 400ms 节流器统一推送。
+/// 返回最后一条非空行（stderr 用作错误摘要）。
+async fn pump_stream(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    th: Arc<TaskHandle>,
+    tasks: Arc<Mutex<Vec<Arc<TaskHandle>>>>,
+    sink: Arc<dyn EventSink>,
+) -> String {
+    let mut buf = BufReader::new(stream);
+    let mut line = String::new();
+    let mut last = String::new();
+    loop {
+        line.clear();
+        match buf.read_line(&mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let l = line.trim_end();
+                if !l.trim().is_empty() {
+                    last = l.to_string();
+                }
+                let progress = parse_progress_line(l);
+                let stage = if progress.is_none() { stage_from_line(l) } else { None };
+                if progress.is_some() || stage.is_some() {
+                    {
+                        let mut t = th.task.lock().await;
+                        if let Some(p) = progress {
+                            t.percent = p.percent;
+                            t.speed = p.speed;
+                            t.eta = p.eta;
+                            t.downloaded_bytes = p.downloaded_bytes;
+                            t.total_bytes = p.total_bytes;
+                        }
+                        if let Some(s) = stage {
+                            t.stage = s.to_string();
+                        }
+                    }
+                    if stage.is_some() {
+                        emit_tasks(&tasks, &sink).await;
+                    }
+                }
+            }
+        }
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
     use crate::ytdlp::args::DownloadOptions;
+
+    struct CaptureSink(std::sync::Mutex<Vec<Vec<Task>>>);
+    impl EventSink for CaptureSink {
+        fn emit_queue_changed(&self, s: Vec<Task>) {
+            self.0.lock().unwrap().push(s);
+        }
+    }
+
+    /// 真实下载集成测试：验证中间进度会被推送到 sink。
+    /// 需要网络与系统 yt-dlp，手动运行：cargo test integration_download -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "需要网络与系统 yt-dlp"]
+    async fn integration_download_emits_intermediate_progress() {
+        let sink = std::sync::Arc::new(CaptureSink(std::sync::Mutex::new(Vec::new())));
+        let manager = QueueManager::new(sink.clone() as Arc<dyn EventSink>, 1);
+        let out_dir_path = std::env::temp_dir().join("ytdlp-gui-it");
+        // 清掉上次运行的产物，否则 yt-dlp 会因"文件已存在"秒退，测不到下载进度
+        let _ = std::fs::remove_dir_all(&out_dir_path);
+        let out_dir = out_dir_path.to_string_lossy().into_owned();
+        let ids = manager
+            .enqueue(
+                vec![NewTask {
+                    url: "https://download.samplelib.com/mp4/sample-5s.mp4".into(),
+                    title: "集成测试".into(),
+                    out_dir,
+                    options: DownloadOptions::default(),
+                }],
+                Settings::default(),
+            )
+            .await;
+        assert_eq!(ids.len(), 1);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            let snap = manager.snapshot().await;
+            if matches!(
+                snap[0].state,
+                TaskState::Done | TaskState::Failed { .. } | TaskState::Cancelled
+            ) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "任务 90s 未完成");
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        let final_state = manager.snapshot().await.remove(0).state;
+        assert!(
+            matches!(final_state, TaskState::Done),
+            "最终状态应为 Done，实际 {final_state:?}"
+        );
+
+        let caps = sink.0.lock().unwrap();
+        let snapshot_count = caps.len();
+        // 必须存在"运行中且百分比 > 5"的快照——Done 快照自带 100%，不能作为证据
+        let saw_running_progress = caps
+            .iter()
+            .flatten()
+            .any(|t| matches!(t.state, TaskState::Running) && t.percent > 5.0);
+        assert!(
+            saw_running_progress,
+            "中间进度未推送：共 {snapshot_count} 次事件，无任何 Running 快照百分比超过 5"
+        );
+    }
 
     fn sample_task() -> Task {
         Task {

@@ -35,13 +35,11 @@ impl Default for Settings {
 }
 
 fn default_video_dir() -> String {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let p = std::path::Path::new(&profile).join("Videos");
-        if p.is_dir() {
-            return p.to_string_lossy().into_owned();
-        }
-    }
-    ".".into()
+    // 走系统 Known Folder API，兼容被重定向/位于其他分区的视频目录
+    dirs::video_dir()
+        .or_else(dirs::home_dir)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".into())
 }
 
 pub struct SettingsStore {
@@ -55,7 +53,14 @@ impl SettingsStore {
 
     pub fn load(&self) -> Settings {
         match std::fs::read_to_string(&self.path) {
-            Ok(txt) => serde_json::from_str(&txt).unwrap_or_default(),
+            Ok(txt) => {
+                let mut s: Settings = serde_json::from_str(&txt).unwrap_or_default();
+                // 旧版本可能把回退值 "." 存进了配置，规范成真实默认目录
+                if s.download_dir.trim().is_empty() || s.download_dir.trim() == "." {
+                    s.download_dir = Settings::default().download_dir;
+                }
+                s
+            }
             Err(_) => Settings::default(),
         }
     }

@@ -36,22 +36,29 @@ export function HomeView(root: HTMLElement) {
   });
 
   async function parse() {
-    const url = input.value.trim();
-    if (!url) return;
+    // 支持一次粘贴多个链接（空格/换行分隔），逐个解析并各生成一张卡片
+    const tokens = input.value.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return;
     parseBtn.disabled = true;
-    status.className = "status";
-    status.textContent = "解析中…";
     resultArea.replaceChildren();
-    try {
-      const r = await api.extractInfo(url);
-      status.textContent = "";
-      renderResult(r);
-    } catch (err) {
-      status.className = "status error";
-      status.textContent = String(err);
-    } finally {
-      parseBtn.disabled = false;
+    const errors: string[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      status.className = "status";
+      status.textContent = tokens.length > 1 ? `解析中 ${i + 1}/${tokens.length}…` : "解析中…";
+      try {
+        renderResult(await api.extractInfo(tokens[i]));
+      } catch (err) {
+        errors.push(`${tokens[i]}：${String(err)}`);
+      }
     }
+    if (errors.length > 0) {
+      status.className = "status error";
+      status.textContent = errors.join("；");
+    } else {
+      status.className = "status";
+      status.textContent = "";
+    }
+    parseBtn.disabled = false;
   }
 
   function renderResult(r: ExtractResult) {
