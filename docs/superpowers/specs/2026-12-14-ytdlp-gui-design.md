@@ -84,7 +84,7 @@ yt-dlp-gui/
 
 ## 6. 核心数据流
 
-1. **解析**：`解析` → invoke `extract_info(url)` → 执行 `yt-dlp -J --no-playlist` 试探；若判定为播放列表，改用 `yt-dlp -J --flat-playlist` 拉取条目 → 返回结构化元数据
+1. **解析**：`解析` → invoke `extract_info(url)` → 执行一次 `yt-dlp -J --flat-playlist <url>`：返回 `_type` 为 `playlist` 时是播放列表（含 entries 列表），否则为单曲（含 formats）→ 统一返回结构化元数据
 2. **选择**：单曲显示画质下拉（分辨率分组，默认最佳 `bv*+ba/b`）；播放列表显示勾选列表
 3. **入队**：invoke `enqueue(task)` → `args.rs` 翻译为 CLI 参数（画质 `-f`、MP3 `-x --audio-format mp3`、字幕 `--write-subs --sub-langs`、Cookie `--cookies-from-browser <b>` 或 `--cookies <file>`、`--newline --progress-template ...`、`-P <dir>`）→ 队列按并发上限（默认 2）spawn 子进程
 4. **进度**：`progress.rs` 逐行解析 stdout → emit 事件 → 队列页实时更新（阶段：下载中/合并中/转码中）
@@ -105,7 +105,7 @@ yt-dlp-gui/
 | 并发数 | 2 |
 | 默认画质 | 最佳 |
 | Cookie 来源 | 无 / 浏览器(Chrome/Edge/Firefox) / cookies.txt 文件 |
-| 字幕语言 | 视频自带默认 |
+| 字幕语言 | 全部语言（`--sub-langs all`），可改指定语言列表 |
 | yt-dlp 路径覆盖 | 空 = 自动找 PATH |
 | ffmpeg 路径覆盖 | 空 = 自动找 PATH |
 
