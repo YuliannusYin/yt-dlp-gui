@@ -2,3 +2,11 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
+# 误下载到 src-tauri 的媒体产物（旧版默认目录回退 "." 所致），不入库
+src-tauri/*.mp4
+src-tauri/*.mp3
+src-tauri/*.webm
+src-tauri/*.vtt
+src-tauri/*.mkv
+src-tauri/*.m4a
+.trae-html-share-packages/
