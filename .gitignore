@@ -10,3 +10,6 @@ src-tauri/*.vtt
 src-tauri/*.mkv
 src-tauri/*.m4a
 .trae-html-share-packages/
+# 本地编辑器规则与截图目录，仅保留在工作区
+.cursor/
+.screenshot/
