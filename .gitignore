@@ -10,3 +10,5 @@ src-tauri/*.vtt
 src-tauri/*.mkv
 src-tauri/*.m4a
 .trae-html-share-packages/
+.cursor/
+.screenshots/
