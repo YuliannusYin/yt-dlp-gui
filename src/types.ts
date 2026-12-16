@@ -36,6 +36,8 @@ export interface Settings {
   subtitleLangs: string;
   ytdlpPath: string | null;
   ffmpegPath: string | null;
+  /** null = 跟随系统代理；"" = 强制直连；其他 = 指定代理地址 */
+  proxy: string | null;
 }
 
 export interface FormatInfo {

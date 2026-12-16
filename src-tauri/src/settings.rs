@@ -18,6 +18,8 @@ pub struct Settings {
     pub subtitle_langs: String,
     pub ytdlp_path: Option<String>,
     pub ffmpeg_path: Option<String>,
+    /// None = 跟随系统代理；Some("") = 强制直连；Some(url) = 指定代理地址
+    pub proxy: Option<String>,
 }
 
 impl Default for Settings {
@@ -30,6 +32,7 @@ impl Default for Settings {
             subtitle_langs: "all".into(),
             ytdlp_path: None,
             ffmpeg_path: None,
+            proxy: None,
         }
     }
 }
@@ -92,6 +95,7 @@ mod tests {
     fn roundtrip_preserves_all_fields() {
         let s = Settings {
             cookie_source: CookieSource::Browser { name: "edge".into() },
+            proxy: Some("socks5://127.0.0.1:10808".into()),
             ..Settings::default()
         };
         let p = std::env::temp_dir().join(format!("ytdlp-gui-test-{}.json", std::process::id()));
@@ -100,6 +104,16 @@ mod tests {
         let s2 = store.load();
         let _ = std::fs::remove_file(&p);
         assert_eq!(s, s2);
+    }
+
+    #[test]
+    fn missing_proxy_field_defaults_to_system() {
+        // 旧版本配置文件没有 proxy 字段，应回退为跟随系统代理
+        let p = std::env::temp_dir().join(format!("ytdlp-gui-legacy-{}.json", std::process::id()));
+        std::fs::write(&p, r#"{ "downloadDir": "D:\\Videos", "concurrency": 2 }"#).unwrap();
+        let s = SettingsStore::new(p.clone()).load();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(s.proxy, None);
     }
 
     #[test]

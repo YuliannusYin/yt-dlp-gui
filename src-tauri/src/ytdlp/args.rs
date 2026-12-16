@@ -46,6 +46,16 @@ pub fn cookie_args(settings: &Settings) -> Vec<String> {
     }
 }
 
+/// 代理参数：None = 跟随系统；Some("") = 强制直连；Some(url) = 指定代理地址
+/// （yt-dlp 默认会读取 Windows 系统代理，--proxy "" 可显式绕开）
+pub fn proxy_args(settings: &Settings) -> Vec<String> {
+    settings
+        .proxy
+        .as_ref()
+        .map(|p| vec!["--proxy".into(), p.clone()])
+        .unwrap_or_default()
+}
+
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -101,6 +111,9 @@ pub fn build_args(input: BuildArgsInput) -> Vec<String> {
 
     // Cookie
     a.extend(cookie_args(input.settings));
+
+    // 代理
+    a.extend(proxy_args(input.settings));
 
     // ffmpeg 路径覆盖（传目录，yt-dlp 自动定位 ffmpeg/ffprobe）
     if let Some(dir) = input.settings.ffmpeg_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -194,6 +207,22 @@ mod tests {
         assert!(contains_pair(&a, "--ffmpeg-location", "C:\\ffmpeg\\bin"));
         assert!(a.contains(&"--write-subs".to_string()));
         assert!(contains_pair(&a, "--sub-langs", "all"));
+    }
+
+    #[test]
+    fn proxy_modes_pass_through() {
+        let mut s = base_settings();
+        let o = opts("best", false, false, "");
+        let a = build_args(BuildArgsInput { url: "u", out_dir: "D", options: &o, settings: &s });
+        assert!(!a.contains(&"--proxy".to_string()));
+
+        s.proxy = Some(String::new());
+        let a = build_args(BuildArgsInput { url: "u", out_dir: "D", options: &o, settings: &s });
+        assert!(contains_pair(&a, "--proxy", ""));
+
+        s.proxy = Some("socks5://127.0.0.1:10808".into());
+        let a = build_args(BuildArgsInput { url: "u", out_dir: "D", options: &o, settings: &s });
+        assert!(contains_pair(&a, "--proxy", "socks5://127.0.0.1:10808"));
     }
 
     #[test]

@@ -36,6 +36,7 @@ pub async fn extract_info(app: AppHandle, url: String) -> Result<info::ExtractRe
     let settings = load_settings(&app);
     let mut argv: Vec<String> = vec!["-J".into(), "--flat-playlist".into(), "--no-colors".into()];
     argv.extend(args::cookie_args(&settings));
+    argv.extend(args::proxy_args(&settings));
     argv.push(url);
     let out = ytdlp::run_ytdlp_json(&argv, &settings).await?;
     info::parse_info_json(&out)

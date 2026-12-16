@@ -57,13 +57,31 @@ pub async fn run_ytdlp_json(argv: &[String], settings: &Settings) -> Result<Stri
     let status = child.wait().await.map_err(|e| e.to_string())?;
 
     if !status.success() {
-        let last = err_buf.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let last = pick_error_line(&err_buf);
         return Err(humanize_error(last));
     }
     Ok(out_buf)
 }
 
-/// 把 stderr 末行翻译成用户能懂的错误
+/// 从 stderr 全文挑最有信息量的一行：优先 yt-dlp 的 "ERROR:" 摘要行
+/// （崩溃时 traceback 末行只是异常本体，上下文不如 ERROR 行全）
+pub fn pick_error_line(stderr: &str) -> &str {
+    let mut last_non_empty = "";
+    let mut last_error = "";
+    for line in stderr.lines() {
+        let t = line.trim_end();
+        if t.trim().is_empty() {
+            continue;
+        }
+        last_non_empty = t;
+        if t.trim_start().starts_with("ERROR:") {
+            last_error = t;
+        }
+    }
+    if last_error.is_empty() { last_non_empty } else { last_error }
+}
+
+/// 把 stderr 摘要行翻译成用户能懂的错误
 pub fn humanize_error(last_line: &str) -> String {
     let l = last_line.trim();
     if l.contains("Sign in to confirm") || l.contains("login required") || l.contains("members-only") || l.contains("Private video") {
@@ -72,6 +90,11 @@ pub fn humanize_error(last_line: &str) -> String {
         "视频不可用或已删除".into()
     } else if l.contains("is not a valid URL") || l.contains("Unsupported URL") {
         "链接无效或不支持该网站".into()
+    } else if l.contains("[Errno 22]") || l.contains("Invalid argument") || l.contains("WinError 87") {
+        format!(
+            "连接/写入被中断（多为代理或网络问题，少数为文件名含特殊字符）：挂代理可更换节点或改为直连，否则请重试一次｜原始信息：{}",
+            l.chars().take(200).collect::<String>()
+        )
     } else if l.contains("unable to download") || l.contains("timed out") || l.contains("Connection") || l.contains("network") {
         "网络错误，请检查连接后重试".into()
     } else if l.is_empty() {
@@ -132,7 +155,7 @@ pub fn check_environment(settings: &Settings) -> EnvStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::humanize_error;
+    use super::{humanize_error, pick_error_line};
 
     #[test]
     fn humanizes_common_errors() {
@@ -142,5 +165,33 @@ mod tests {
         assert_eq!(humanize_error("ERROR: unable to download video data: timeout"), "网络错误，请检查连接后重试");
         assert_eq!(humanize_error(""), "yt-dlp 运行失败（无错误详情）");
         assert_eq!(humanize_error("ERROR: something else"), "ERROR: something else");
+    }
+
+    #[test]
+    fn humanizes_invalid_argument() {
+        assert_eq!(
+            humanize_error("OSError: [Errno 22] Invalid argument"),
+            "连接/写入被中断（多为代理或网络问题，少数为文件名含特殊字符）：挂代理可更换节点或改为直连，否则请重试一次｜原始信息：OSError: [Errno 22] Invalid argument"
+        );
+        assert_eq!(
+            humanize_error("[download] Unable to open file: [Errno 22] Invalid argument: 'x.mp4'"),
+            "连接/写入被中断（多为代理或网络问题，少数为文件名含特殊字符）：挂代理可更换节点或改为直连，否则请重试一次｜原始信息：[download] Unable to open file: [Errno 22] Invalid argument: 'x.mp4'"
+        );
+    }
+
+    #[test]
+    fn picks_error_line_over_traceback_tail() {
+        let stderr = "ERROR: [download] unable to open for writing: [Errno 22] Invalid argument: 'x.mp4'\n\
+                      Traceback (most recent call last):\n  File \"yt_dlp\\__init__.py\", line 1\nOSError: [Errno 22] Invalid argument";
+        assert_eq!(
+            pick_error_line(stderr),
+            "ERROR: [download] unable to open for writing: [Errno 22] Invalid argument: 'x.mp4'"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_last_line_without_error_prefix() {
+        assert_eq!(pick_error_line("warning a\n[download] Unable to open file: boom"), "[download] Unable to open file: boom");
+        assert_eq!(pick_error_line(""), "");
     }
 }

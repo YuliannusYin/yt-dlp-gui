@@ -350,7 +350,8 @@ async fn run_one(
 
 /// 逐行读取子进程输出流：GUIP 进度行与阶段行更新任务数据，
 /// 阶段变化立即推送事件，进度数值交给 400ms 节流器统一推送。
-/// 返回最后一条非空行（stderr 用作错误摘要）。
+/// 返回错误摘要：优先最后一个 "ERROR:" 行，否则取最后的非空行
+/// （崩溃 traceback 的末行往往只有异常本体）。
 async fn pump_stream(
     stream: impl tokio::io::AsyncRead + Unpin,
     th: Arc<TaskHandle>,
@@ -360,6 +361,7 @@ async fn pump_stream(
     let mut buf = BufReader::new(stream);
     let mut line = String::new();
     let mut last = String::new();
+    let mut last_error = String::new();
     loop {
         line.clear();
         match buf.read_line(&mut line).await {
@@ -368,6 +370,9 @@ async fn pump_stream(
                 let l = line.trim_end();
                 if !l.trim().is_empty() {
                     last = l.to_string();
+                    if l.trim_start().starts_with("ERROR:") {
+                        last_error = last.clone();
+                    }
                 }
                 let progress = parse_progress_line(l);
                 let stage = if progress.is_none() { stage_from_line(l) } else { None };
@@ -392,7 +397,7 @@ async fn pump_stream(
             }
         }
     }
-    last
+    if last_error.is_empty() { last } else { last_error }
 }
 
 #[cfg(test)]

@@ -92,6 +92,30 @@ export function SettingsView(root: HTMLElement) {
     subsRow.append(subsInput);
     card.append(subsRow);
 
+    const proxyRow = h("div", "form-row");
+    proxyRow.append(h("label", undefined, "网络代理（下载失败提示连接被中断时，换节点或改直连）"));
+    const proxyInline = h("div", "form-inline");
+    const proxyKind = document.createElement("select");
+    proxyKind.append(
+      new Option("跟随系统", "system"),
+      new Option("直连（不走代理）", "direct"),
+      new Option("自定义地址", "custom")
+    );
+    const proxyInput = h("input") as HTMLInputElement;
+    proxyInput.type = "text";
+    proxyInput.placeholder = "如 socks5://127.0.0.1:10808";
+    const initProxyMode = s.proxy == null ? "system" : s.proxy === "" ? "direct" : "custom";
+    proxyKind.value = initProxyMode;
+    proxyInput.value = initProxyMode === "custom" ? (s.proxy ?? "") : "";
+    const rebuildProxyControls = () => {
+      proxyInline.replaceChildren(proxyKind);
+      if (proxyKind.value === "custom") proxyInline.append(proxyInput);
+    };
+    proxyKind.onchange = rebuildProxyControls;
+    rebuildProxyControls();
+    proxyRow.append(proxyInline);
+    card.append(proxyRow);
+
     const ytRow = h("div", "form-row");
     ytRow.append(h("label", undefined, "yt-dlp 路径（留空 = 自动从 PATH 查找）"));
     const ytInput = h("input") as HTMLInputElement;
@@ -122,6 +146,12 @@ export function SettingsView(root: HTMLElement) {
               ? { type: "file", path: cookieFileInput.value.trim() }
               : { type: "none" },
         subtitleLangs: subsInput.value.trim() || "all",
+        proxy:
+          proxyKind.value === "system"
+            ? null
+            : proxyKind.value === "direct"
+              ? ""
+              : proxyInput.value.trim(),
         ytdlpPath: ytInput.value.trim() || null,
         ffmpegPath: ffInput.value.trim() || null,
       };

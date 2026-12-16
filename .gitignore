@@ -12,3 +12,4 @@ src-tauri/*.m4a
 .trae-html-share-packages/
 .cursor/
 .screenshots/
+.temp/
