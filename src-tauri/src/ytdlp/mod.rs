@@ -44,23 +44,30 @@ pub async fn run_ytdlp_json(argv: &[String], settings: &Settings) -> Result<Stri
     cmd.args(argv)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // 中文 Windows 上 Python 子进程管道输出默认是 ANSI/GBK，强制 UTF-8，
+    // 保证 -J 的 JSON 与错误信息可按 UTF-8 解析
+    cmd.env("PYTHONUTF8", "1");
     no_window(&mut cmd);
 
     let mut child = cmd.spawn().map_err(|e| format!("无法启动 yt-dlp（{exe}）：{e}"))?;
     let mut stdout = child.stdout.take().expect("stdout piped");
     let mut stderr = child.stderr.take().expect("stderr piped");
 
-    let (mut out_buf, mut err_buf) = (String::new(), String::new());
-    let (r_out, r_err) = tokio::join!(stdout.read_to_string(&mut out_buf), stderr.read_to_string(&mut err_buf));
+    // 按字节读取后宽容解码：错误文本可能是非 UTF-8（GBK），
+    // 严格 read_to_string 会以 InvalidData 失败，丢掉真正的错误信息
+    let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
+    let (r_out, r_err) = tokio::join!(stdout.read_to_end(&mut out_buf), stderr.read_to_end(&mut err_buf));
     r_out.map_err(|e| e.to_string())?;
     r_err.map_err(|e| e.to_string())?;
     let status = child.wait().await.map_err(|e| e.to_string())?;
+    let out_str = String::from_utf8_lossy(&out_buf).into_owned();
+    let err_str = String::from_utf8_lossy(&err_buf).into_owned();
 
     if !status.success() {
-        let last = err_buf.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let last = err_str.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
         return Err(humanize_error(last));
     }
-    Ok(out_buf)
+    Ok(out_str)
 }
 
 /// 把 stderr 末行翻译成用户能懂的错误

@@ -270,6 +270,9 @@ async fn run_one(
     cmd.args(&argv)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // 中文 Windows 上 Python 子进程管道输出默认是 ANSI/GBK，强制 UTF-8，
+    // 保证日志、错误信息不出现乱码
+    cmd.env("PYTHONUTF8", "1");
     #[cfg(windows)]
     {
         cmd.creation_flags(0x08000000);
@@ -351,6 +354,11 @@ async fn run_one(
 /// 逐行读取子进程输出流：GUIP 进度行与阶段行更新任务数据，
 /// 阶段变化立即推送事件，进度数值交给 400ms 节流器统一推送。
 /// 返回最后一条非空行（stderr 用作错误摘要）。
+///
+/// 必须按字节读取后宽容解码（而不是 read_line 的严格 UTF-8）：
+/// 中文 Windows 上 yt-dlp 管道输出可能是 GBK 等非 UTF-8 字节，
+/// 严格解码一旦失败会提前关闭管道读端，yt-dlp 写进度时随即
+/// 崩溃退出（OSError: [Errno 22] Invalid argument），任务假性失败。
 async fn pump_stream(
     stream: impl tokio::io::AsyncRead + Unpin,
     th: Arc<TaskHandle>,
@@ -358,13 +366,14 @@ async fn pump_stream(
     sink: Arc<dyn EventSink>,
 ) -> String {
     let mut buf = BufReader::new(stream);
-    let mut line = String::new();
+    let mut raw: Vec<u8> = Vec::new();
     let mut last = String::new();
     loop {
-        line.clear();
-        match buf.read_line(&mut line).await {
+        raw.clear();
+        match buf.read_until(b'\n', &mut raw).await {
             Ok(0) | Err(_) => break,
             Ok(_) => {
+                let line = String::from_utf8_lossy(&raw);
                 let l = line.trim_end();
                 if !l.trim().is_empty() {
                     last = l.to_string();
@@ -521,5 +530,39 @@ mod tests {
     async fn manager_starts_empty() {
         let m = QueueManager::new(std::sync::Arc::new(NoopSink), 2);
         assert!(m.snapshot().await.is_empty());
+    }
+
+    /// 回归测试：yt-dlp 在中文 Windows 上可能输出 GBK 等非 UTF-8 字节，
+    /// 读取端必须宽容解码并排空管道，否则管道读端提前关闭，
+    /// yt-dlp 写进度时崩溃（OSError: [Errno 22] Invalid argument）。
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn pump_stream_drains_non_utf8_output() {
+        let dir = std::env::temp_dir().join(format!("ytdlp-gui-pump-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("gbk-out.txt");
+        // 首行含 GBK 编码的"新"（0xD0 0xC2，非 UTF-8），尾行是 GUIP 进度行
+        std::fs::write(&f, b"[download] Destination: \xd0\xc2.mp4\nGUIP: 100.0%|NA|NA|1|NA|NA\n").unwrap();
+
+        let mut cmd = tokio::process::Command::new("cmd");
+        cmd.args(["/C", "type", &f.to_string_lossy()])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        cmd.creation_flags(0x08000000);
+        let mut child = cmd.spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+
+        let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
+        let th = Arc::new(TaskHandle {
+            task: Arc::new(Mutex::new(sample_task())),
+            child_pid: Mutex::new(None),
+            cancel: Arc::new(Notify::new()),
+        });
+        let tasks: Arc<Mutex<Vec<Arc<TaskHandle>>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let last = pump_stream(stdout, th, tasks, sink).await;
+        child.wait().await.unwrap();
+        assert_eq!(last, "GUIP: 100.0%|NA|NA|1|NA|NA");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
